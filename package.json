@@ -1,0 +1,35 @@
+{
+  "name": "wb-stock-sync",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.34.9",
+  "engines": {
+    "node": ">=24.14.0"
+  },
+  "scripts": {
+    "dev": "concurrently --kill-others --names backend,frontend \"node --watch --env-file-if-exists=.env backend/src/main.ts\" \"vite frontend\"",
+    "build": "tsc -p frontend/tsconfig.json && vite build frontend && tsc -p backend/tsconfig.json",
+    "start": "node --run build && node --env-file-if-exists=.env dist/backend/main.js",
+    "typecheck": "tsc -p frontend/tsconfig.json && tsc -p backend/tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@emotion/react": "^11.14.0",
+    "@emotion/styled": "^11.14.0",
+    "@mui/material": "^7.3.0",
+    "@tanstack/react-query": "^5.90.0",
+    "express": "^5.2.0",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.0",
+    "@types/node": "^24.0.0",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "@vitejs/plugin-react": "^6.0.0",
+    "concurrently": "^9.2.1",
+    "typescript": "~5.9.3",
+    "vite": "^8.0.0"
+  }
+}
