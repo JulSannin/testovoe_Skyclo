@@ -11,6 +11,7 @@
     "dev": "concurrently --kill-others --names backend,frontend \"node --watch --env-file-if-exists=.env backend/src/main.ts\" \"vite frontend\"",
     "build": "tsc -p frontend/tsconfig.json && vite build frontend && tsc -p backend/tsconfig.json",
     "start": "node --run build && node --env-file-if-exists=.env dist/backend/main.js",
+    "test": "node --test \"backend/test/*.test.ts\"",
     "typecheck": "tsc -p frontend/tsconfig.json && tsc -p backend/tsconfig.json --noEmit"
   },
   "dependencies": {
@@ -18,6 +19,7 @@
     "@emotion/styled": "^11.14.0",
     "@mui/material": "^7.3.0",
     "@tanstack/react-query": "^5.90.0",
+    "csv-parse": "^7.0.3",
     "express": "^5.2.0",
     "react": "^19.2.0",
     "react-dom": "^19.2.0"
