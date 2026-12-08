@@ -80,6 +80,21 @@ test("distinguishes missing, empty, and unreadable exports", async (test) => {
   assert.deepEqual(await readStocksCsv(path), { state: "error", reason: "encoding" });
 });
 
+test("enforces the WB quantity limit and isolates an inline quote in an amount", async (test) => {
+  const path = await fixturePath(test);
+  await writeSettledExport(path, 'баркод;остаток\nA;100000\nB;100001\nC;1"2\nD;0');
+
+  assert.deepEqual(await readStocksCsv(path), {
+    state: "ready",
+    rowsRead: 4,
+    stocks: [{ barcode: "A", amount: 100_000 }, { barcode: "D", amount: 0 }],
+    issues: [
+      { code: "invalid-amount", line: 3, barcode: "B" },
+      { code: "invalid-amount", line: 4, barcode: "C" },
+    ],
+  });
+});
+
 test("defers a recent overwrite and accepts its completed contents", async (test) => {
   const path = await fixturePath(test);
   test.mock.timers.enable({ apis: ["Date"], now: Date.now() });

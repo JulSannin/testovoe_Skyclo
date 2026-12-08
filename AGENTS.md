@@ -9,10 +9,12 @@
 - `pnpm install --frozen-lockfile` installs the locked dependencies.
 - `pnpm dev` starts the local API and Vite with a proxy for `/api`.
 - `pnpm typecheck` checks the frontend and backend TypeScript projects.
+- `pnpm test` tests CSV parsing and synchronization against a local HTTP server.
+- `pnpm sync:once` runs one synchronization pass and verifies the written stock.
 - `pnpm build` writes the compiled frontend and backend to `dist/`.
-- `pnpm start` builds and serves the app at `127.0.0.1:3000` by default.
+- `pnpm start` builds and serves the app at `127.0.0.1:3000` by default and starts the minute schedule when WB settings are present.
 
-The minute schedule and `pnpm sync:once` are specified in [docs/backend.md](docs/backend.md) and pending implementation.
+The server stores HTTP attempts in SQLite and exposes them through `/api/requests`.
 
 ## Coding Style and Naming
 

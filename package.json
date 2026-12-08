@@ -10,7 +10,8 @@
   "scripts": {
     "dev": "concurrently --kill-others --names backend,frontend \"node --watch --env-file-if-exists=.env backend/src/main.ts\" \"vite frontend\"",
     "build": "tsc -p frontend/tsconfig.json && vite build frontend && tsc -p backend/tsconfig.json",
-    "start": "node --run build && node --env-file-if-exists=.env dist/backend/main.js",
+    "start": "node --run build && node --env-file-if-exists=.env dist/backend/main.js --schedule",
+    "sync:once": "node --env-file-if-exists=.env backend/src/syncOnce.ts",
     "test": "node --test \"backend/test/*.test.ts\"",
     "typecheck": "tsc -p frontend/tsconfig.json && tsc -p backend/tsconfig.json --noEmit"
   },
