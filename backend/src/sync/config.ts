@@ -9,6 +9,10 @@ export type SyncConfig = {
   warehouseId: number;
 };
 
+export function readCsvPath(env: NodeJS.ProcessEnv) {
+  return env.STOCKS_CSV_PATH?.trim() || "./stocks.csv";
+}
+
 export function readSyncConfig(env: NodeJS.ProcessEnv): SyncConfig {
   function required(name: string) {
     const value = env[name]?.trim();
@@ -35,7 +39,7 @@ export function readSyncConfig(env: NodeJS.ProcessEnv): SyncConfig {
   }
 
   return {
-    csvPath: env.STOCKS_CSV_PATH?.trim() || "./stocks.csv",
+    csvPath: readCsvPath(env),
     databasePath: env.SQLITE_PATH?.trim() || DEFAULT_SQLITE_PATH,
     contentUrl: apiUrl("WB_CONTENT_API_URL"),
     marketplaceUrl: apiUrl("WB_MARKETPLACE_API_URL"),

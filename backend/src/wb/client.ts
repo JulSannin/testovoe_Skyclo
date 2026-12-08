@@ -215,7 +215,7 @@ export function createWbClient(
     },
 
     async writeStocks(prepareStocks: () => Promise<readonly WbStock[]>, options: WbRequestOptions) {
-      await request("write", stocksUrl, "PUT", async () => ({ stocks: await prepareStocks() }), options);
+      return request("write", stocksUrl, "PUT", async () => ({ stocks: await prepareStocks() }), options);
     },
 
     async readStocks(chrtIds: number[]) {

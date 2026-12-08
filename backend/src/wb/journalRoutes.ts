@@ -1,5 +1,6 @@
 import { Router } from "express";
 import type { DatabaseSync } from "node:sqlite";
+import { readPagination } from "../pagination.ts";
 import { HTTP_JOURNAL_SCHEMA } from "./journal.ts";
 
 export function createJournalRoutes(database: DatabaseSync) {
@@ -23,10 +24,8 @@ export function createJournalRoutes(database: DatabaseSync) {
 
   router.get("/", (request, response) => {
     const { runId, page: rawPage, pageSize: rawPageSize, errorsOnly } = request.query;
-    const page = rawPage === undefined ? 1 : Number(rawPage);
-    const pageSize = rawPageSize === undefined ? 50 : Number(rawPageSize);
-    if (!Number.isSafeInteger(page) || page < 1 || page > 1_000_000 ||
-        !Number.isSafeInteger(pageSize) || pageSize < 1 || pageSize > 100) {
+    const pagination = readPagination(rawPage, rawPageSize);
+    if (!pagination) {
       response.status(400).json({ error: "Некорректные параметры пагинации." });
       return;
     }
@@ -34,7 +33,7 @@ export function createJournalRoutes(database: DatabaseSync) {
     const run = typeof runId === "string" && runId ? runId : null;
     const onlyErrors = Number(errorsOnly === "true");
     response.json({
-      items: list.all(run, run, onlyErrors, pageSize, (page - 1) * pageSize),
+      items: list.all(run, run, onlyErrors, pagination.pageSize, pagination.offset),
       total: count.get(run, run, onlyErrors)?.total ?? 0,
     });
   });

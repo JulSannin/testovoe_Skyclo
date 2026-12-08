@@ -10,10 +10,10 @@ import { createWbClient, WbDeadlineElapsed, WbRequestError } from "../wb/client.
 import type { WbStock } from "../wb/client.ts";
 import { createHttpJournal } from "../wb/journal.ts";
 import { createRequestPacing } from "../wb/pacing.ts";
-import { readWbSellerId } from "../wb/sellerId.ts";
 import { WB_STOCK_BATCH_SIZE } from "../wb/stockLimits.ts";
 import type { SyncConfig } from "./config.ts";
 import { createRetries, RETRY_BUDGET_MS, RetryDeferred } from "./retry.ts";
+import { getStockScope } from "./scope.ts";
 import { createSyncStore } from "./store.ts";
 import type { StockPosition } from "./store.ts";
 
@@ -39,6 +39,8 @@ type SyncResult = {
   issues: (RowIssue | StockIssue)[];
   requestError?: Pick<WbRequestError, "operation" | "reason" | "status">;
 };
+export type CompletedRun = SyncResult & { finishedAt: string };
+type RunIdentity = Pick<SyncResult, "id" | "startedAt">;
 
 class CsvChangedError extends Error {}
 class StoppedStockBatch extends Error {}
@@ -84,10 +86,11 @@ function planStocks(stocks: Stock[], issues: RowIssue[], mapping: ReadonlyMap<st
   return { planned, mappingsIssues };
 }
 
-function readPositions(source: ReadySource, mapping: ReadonlyMap<string, number | null>, result: SyncResult) {
+function readPositions(source: ReadySource, mapping: ReadonlyMap<string, number | null> | undefined, result: SyncResult) {
   const positions = new Map<string, StockPosition>();
+  const chrtIdFor = (barcode: string) => mapping ? mapping.get(barcode) ?? null : undefined;
   for (const { barcode, amount } of source.stocks) {
-    positions.set(barcode, { barcode, csvAmount: amount, chrtId: mapping.get(barcode) ?? undefined, state: "ready" });
+    positions.set(barcode, { barcode, csvAmount: amount, chrtId: chrtIdFor(barcode), state: "ready" });
   }
   for (const { barcode, chrtId } of result.pending) {
     const position = positions.get(barcode) ?? { barcode, chrtId };
@@ -96,7 +99,7 @@ function readPositions(source: ReadySource, mapping: ReadonlyMap<string, number 
   for (const issue of [...source.issues, ...result.issues]) {
     const { barcode, code: issueCode } = issue;
     if (!barcode) continue;
-    const position = positions.get(barcode) ?? { barcode, chrtId: mapping.get(barcode) ?? undefined };
+    const position = positions.get(barcode) ?? { barcode, chrtId: chrtIdFor(barcode) };
     const requestId = "requestId" in issue ? issue.requestId : undefined;
     positions.set(barcode, { ...position, state: "error", issueCode, requestId });
   }
@@ -108,16 +111,15 @@ async function syncStocks(
   database: DatabaseSync,
   store: ReturnType<typeof createSyncStore>,
   pacing: ReturnType<typeof createRequestPacing>,
+  identity: RunIdentity,
   options: RunOptions,
 ) {
-  const startedAt = new Date().toISOString();
   const readSource = options.readSource ?? (() => readStocksCsvSnapshot(config.csvPath));
   const source = await (options.initialSource ?? readSource());
   let latestSource = source.state === "ready" ? source : undefined;
-  let catalogue: ReadonlyMap<string, number | null> = new Map();
+  let catalogue: ReadonlyMap<string, number | null> | undefined;
   const result: SyncResult = {
-    id: randomUUID(),
-    startedAt,
+    ...identity,
     status: "error",
     file: source.state === "ready" ? { state: "ready" } : source,
     rowsRead: source.state === "ready" ? source.rowsRead : 0,
@@ -132,15 +134,14 @@ async function syncStocks(
     const journal = createHttpJournal(database, result.id, config.token);
     const retries = createRetries(options.budgetMs ?? RETRY_BUDGET_MS, store.cooldown, store.deferUntil);
     const client = createWbClient(config, journal, retries.run, pacing);
+    const pendingBarcodes = store.readPendingBarcodes();
     const outstanding = new Map<number, ProposedStock>();
-    let catalogueLoaded = false;
     const checkSource = async () => {
       if (!await source.isCurrent()) throw new CsvChangedError();
     };
     try {
       const { mapping, cardVersions } = await client.readBarcodeMapping();
       await checkSource();
-      catalogueLoaded = true;
       catalogue = mapping;
       const { planned, mappingsIssues } = planStocks(source.stocks, source.issues, mapping);
       result.issues.push(...mappingsIssues);
@@ -218,15 +219,19 @@ async function syncStocks(
 
       async function submitBatch(batch: ProposedStock[], diagnostic?: WbRequestError): Promise<void> {
         let sent = batch;
+        let delivery: { requestId: number; attemptedAgain: boolean };
         try {
-          await retries.run((timing) => client.writeStocks(async () => {
-            if (timing.attempt > 1 || diagnostic) sent = await refreshBatch(batch, timing.deadline);
-            else await checkSource();
-            if (sent.length === 0) throw new StoppedStockBatch();
-            // A failure after sending a request may leave the remote amount changed.
-            store.beforeWrite(sent.map(({ chrtId }) => chrtId));
-            return sent.map(({ chrtId, amount }) => ({ chrtId, amount }));
-          }, timing), diagnostic);
+          delivery = await retries.run(async (timing) => {
+            const response = await client.writeStocks(async () => {
+              if (timing.attempt > 1 || diagnostic) sent = await refreshBatch(batch, timing.deadline);
+              else await checkSource();
+              if (sent.length === 0) throw new StoppedStockBatch();
+              // A failure after sending a request may leave the remote amount changed.
+              store.beforeWrite(sent.map(({ chrtId }) => chrtId));
+              return sent.map(({ chrtId, amount }) => ({ chrtId, amount }));
+            }, timing);
+            return { requestId: response.journalId, attemptedAgain: timing.attempt > 1 || diagnostic !== undefined };
+          }, diagnostic);
         } catch (error) {
           if (error instanceof StoppedStockBatch) return;
           if (!(error instanceof WbRequestError) || !error.details?.positionConflict) throw error;
@@ -253,15 +258,17 @@ async function syncStocks(
         const ids = sent.map(({ chrtId }) => chrtId);
         const actual = await client.readStocks(ids);
         const matched: WbStock[] = [];
+        let recovered = false;
         for (const { chrtId, amount, barcodes } of sent) {
           outstanding.delete(chrtId);
           if (actual.get(chrtId) === amount) {
             matched.push({ chrtId, amount });
+            recovered ||= delivery.attemptedAgain || barcodes.some((barcode) => pendingBarcodes.has(barcode));
           } else {
             for (const barcode of barcodes) result.issues.push({ code: "unverified-stock", barcode, chrtId });
           }
         }
-        store.confirm(matched);
+        store.confirm(matched, recovered ? { requestId: delivery.requestId, runId: result.id } : undefined);
         result.updated += matched.length;
         result.unconfirmed -= matched.length;
       }
@@ -273,7 +280,7 @@ async function syncStocks(
       if (error instanceof CsvChangedError) {
         if (result.file.state === "ready") result.file = { state: "changing" };
       } else if (error instanceof RetryDeferred) {
-        if (!catalogueLoaded) {
+        if (!catalogue) {
           result.pending = source.stocks.map(({ barcode }) => ({ barcode }));
           result.unconfirmed = source.stocks.length;
         }
@@ -286,7 +293,7 @@ async function syncStocks(
         const { operation, reason, status } = error;
         result.requestError = { operation, reason, status };
         const requestId = error.details?.journalId;
-        if (!catalogueLoaded) {
+        if (!catalogue) {
           result.unconfirmed = source.stocks.length;
           for (const { barcode } of source.stocks) result.issues.push({ code: "wb-request-error", barcode, requestId });
         } else {
@@ -313,18 +320,14 @@ async function syncStocks(
   }
 
   return {
-    summary: { ...result, finishedAt: new Date().toISOString() },
+    summary: { ...result, finishedAt: new Date().toISOString() } satisfies CompletedRun,
     positions: latestSource ? readPositions(latestSource, catalogue, result) : undefined,
   };
 }
 
 export async function runSyncOnce(config: SyncConfig, options: RunOptions = {}) {
-  const destination = `${config.marketplaceUrl.href}api/v3/stocks/${config.warehouseId}`;
-  const lockKey = createHash("sha256").update(destination).digest("hex");
-  const sellerId = readWbSellerId(config.token);
-  const scopeKey = createHash("sha256")
-    .update(JSON.stringify([destination, sellerId ? "seller" : "token", sellerId ?? config.token]))
-    .digest("hex");
+  const scope = getStockScope(config);
+  const lockKey = scope.destination;
   const coordinationDirectory = join(tmpdir(), "wb-stock-sync-locks");
   const lock = openDatabase(join(coordinationDirectory, `${lockKey}.sqlite`));
   try {
@@ -340,11 +343,26 @@ export async function runSyncOnce(config: SyncConfig, options: RunOptions = {}) 
     const database = openDatabase(config.databasePath);
     let pacingDatabase: DatabaseSync | undefined;
     try {
-      const store = createSyncStore(database, { key: scopeKey, destination: lockKey, hasSellerId: sellerId !== undefined });
+      const store = createSyncStore(database, scope);
       pacingDatabase = openDatabase(join(coordinationDirectory, `${lockKey}.pacing.sqlite`));
-      const { summary, positions } = await syncStocks(config, database, store, createRequestPacing(pacingDatabase), options);
-      store.saveRun(summary, positions);
-      return summary;
+      const identity = { id: randomUUID(), startedAt: new Date().toISOString() };
+      store.startRun(identity);
+      const heartbeat = setInterval(() => {
+        try {
+          store.touchRun(identity.id);
+        } catch (error) {
+          console.error("Не удалось обновить состояние активного прохода", error);
+        }
+      }, 5_000);
+      heartbeat.unref();
+      try {
+        const { summary, positions } = await syncStocks(config, database, store, createRequestPacing(pacingDatabase), identity, options);
+        store.saveRun(summary, positions);
+        return summary;
+      } finally {
+        clearInterval(heartbeat);
+        store.endRun(identity.id);
+      }
     } finally {
       pacingDatabase?.close();
       database.close();

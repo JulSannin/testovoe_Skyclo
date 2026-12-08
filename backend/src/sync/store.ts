@@ -1,10 +1,11 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { WbStock } from "../wb/client.ts";
+import type { getStockScope } from "./scope.ts";
 
-type StockScope = { key: string; destination: string; hasSellerId: boolean };
 export type StockPosition = {
   barcode: string;
-  chrtId?: number;
+  // Undefined keeps the last known mapping. Null clears it after a fresh catalogue lookup.
+  chrtId?: number | null;
   csvAmount?: number;
   state: "ready" | "pending" | "error";
   issueCode?: string;
@@ -12,7 +13,9 @@ export type StockPosition = {
 };
 type StockRejection = { fingerprint: string; requestId: number };
 
-export function createSyncStore(database: DatabaseSync, { key: scope, destination, hasSellerId }: StockScope) {
+export const ACTIVE_RUN_TIMEOUT_MS = 15_000;
+
+export function initializeSyncSchema(database: DatabaseSync) {
   database.exec(`
     CREATE TABLE IF NOT EXISTS stock_scopes (
       scope TEXT PRIMARY KEY,
@@ -60,8 +63,26 @@ export function createSyncStore(database: DatabaseSync, { key: scope, destinatio
       request_id INTEGER NOT NULL,
       PRIMARY KEY (scope, chrt_id)
     ) STRICT;
-  `);
 
+    CREATE TABLE IF NOT EXISTS active_sync_runs (
+      scope TEXT PRIMARY KEY,
+      id TEXT NOT NULL,
+      started_at TEXT NOT NULL,
+      heartbeat_at INTEGER NOT NULL
+    ) STRICT;
+
+    CREATE TABLE IF NOT EXISTS stock_retry_events (
+      request_id INTEGER PRIMARY KEY,
+      scope TEXT NOT NULL,
+      run_id TEXT NOT NULL,
+      verified_at TEXT NOT NULL
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS stock_retry_events_scope ON stock_retry_events(scope, request_id);
+  `);
+}
+
+export function createSyncStore(database: DatabaseSync, { key: scope, destination, hasSellerId }: ReturnType<typeof getStockScope>) {
+  initializeSyncSchema(database);
   database.prepare(`
     INSERT INTO stock_scopes (scope, destination, has_seller_id) VALUES (?, ?, ?)
     ON CONFLICT (scope) DO NOTHING
@@ -91,6 +112,28 @@ export function createSyncStore(database: DatabaseSync, { key: scope, destinatio
   `);
 
   return {
+    startRun({ id, startedAt }: { id: string; startedAt: string }) {
+      database.prepare(`
+        INSERT INTO active_sync_runs (scope, id, started_at, heartbeat_at) VALUES (?, ?, ?, ?)
+        ON CONFLICT (scope) DO UPDATE SET
+          id = excluded.id, started_at = excluded.started_at, heartbeat_at = excluded.heartbeat_at
+      `).run(scope, id, startedAt, Date.now());
+    },
+
+    touchRun(id: string) {
+      database.prepare("UPDATE active_sync_runs SET heartbeat_at = ? WHERE scope = ? AND id = ?")
+        .run(Date.now(), scope, id);
+    },
+
+    endRun(id: string) {
+      database.prepare("DELETE FROM active_sync_runs WHERE scope = ? AND id = ?").run(scope, id);
+    },
+
+    readPendingBarcodes() {
+      const rows = database.prepare("SELECT barcode FROM stock_positions WHERE scope = ? AND state = 'pending'").all(scope);
+      return new Set(rows.map(({ barcode }) => String(barcode)));
+    },
+
     cooldown() {
       const row = database.prepare("SELECT retry_at FROM sync_cooldowns WHERE scope = ?").get(scope);
       return typeof row?.retry_at === "number" ? row.retry_at : 0;
@@ -140,12 +183,17 @@ export function createSyncStore(database: DatabaseSync, { key: scope, destinatio
       clearRejections.run(scope, ids);
     },
 
-    confirm(stocks: readonly WbStock[]) {
+    confirm(stocks: readonly WbStock[], recovery?: { requestId: number; runId: string }) {
       if (stocks.length === 0) return;
       const verifiedAt = new Date().toISOString();
       database.exec("BEGIN IMMEDIATE");
       try {
         for (const { chrtId, amount } of stocks) verify.run(scope, chrtId, amount, verifiedAt);
+        if (recovery) {
+          database.prepare(`
+            INSERT INTO stock_retry_events (request_id, scope, run_id, verified_at) VALUES (?, ?, ?, ?)
+          `).run(recovery.requestId, scope, recovery.runId, verifiedAt);
+        }
         database.exec("COMMIT");
       } catch (error) {
         if (database.isTransaction) database.exec("ROLLBACK");
@@ -160,13 +208,20 @@ export function createSyncStore(database: DatabaseSync, { key: scope, destinatio
           INSERT INTO sync_runs (id, scope, started_at, finished_at, summary) VALUES (?, ?, ?, ?, ?)
         `).run(summary.id, scope, summary.startedAt, summary.finishedAt, JSON.stringify(summary));
         if (positions) {
-          database.prepare("DELETE FROM stock_positions WHERE scope = ?").run(scope);
+          database.prepare(`
+            UPDATE stock_positions SET csv_amount = NULL, state = 'ready', issue_code = 'missing-in-export', request_id = NULL
+            WHERE scope = ? AND issue_code IS NOT 'missing-in-export'
+          `).run(scope);
           const savePosition = database.prepare(`
             INSERT INTO stock_positions (scope, barcode, chrt_id, csv_amount, state, issue_code, request_id)
             VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT (scope, barcode) DO UPDATE SET
+              chrt_id = CASE WHEN ? THEN stock_positions.chrt_id ELSE excluded.chrt_id END, csv_amount = excluded.csv_amount,
+              state = excluded.state, issue_code = excluded.issue_code, request_id = excluded.request_id
           `);
           for (const { barcode, chrtId, csvAmount, state, issueCode, requestId } of positions) {
-            savePosition.run(scope, barcode, chrtId ?? null, csvAmount ?? null, state, issueCode ?? null, requestId ?? null);
+            savePosition.run(scope, barcode, chrtId ?? null, csvAmount ?? null, state, issueCode ?? null, requestId ?? null,
+              Number(chrtId === undefined));
           }
         }
         database.exec("COMMIT");
