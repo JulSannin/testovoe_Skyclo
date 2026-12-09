@@ -24,22 +24,11 @@ export type RunSummary = RunInfo & {
 export type RetryEvent = { requestId: number; runId: string; verifiedAt: string };
 
 export type SyncStatus = {
-  mode: "wb";
   activeRun: Pick<RunInfo, "id" | "startedAt"> | null;
   lastRun: RunSummary | null;
   lastSuccessAt: string | null;
   lastAcceptedAt: string | null;
-  configurationError: string | null;
   retryEvents: RetryEvent[];
-};
-
-export type CsvStatus = {
-  mode: "csv";
-  fileName: string;
-  file: FileState;
-  rowsRead: number;
-  productCount: number;
-  issueCount: number;
 };
 
 export type RunIssue = {
@@ -66,7 +55,7 @@ export type StockPosition = {
   requestId: number | null;
 };
 
-export type ProductsResponse = ListResponse<StockPosition> & { mode: "csv" | "wb"; file: FileState | null };
+export type ProductsResponse = ListResponse<StockPosition> & { file: FileState | null };
 
 export type HttpAttempt = {
   id: number;

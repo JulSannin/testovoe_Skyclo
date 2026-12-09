@@ -8,9 +8,8 @@ import { fileLabel, formatDate, formatNumber, issueLabel } from "@/shared/lib/fo
 import { useTableUrl } from "@/shared/lib/useTableUrl";
 import { EmptyState, LoadingState, Pagination, RequestError, ScreenHeading } from "@/shared/ui/Screen";
 
-function badge(position: StockPosition, csvOnly: boolean) {
+function badge(position: StockPosition) {
   if (position.state === "error") return { label: "Ошибка", color: "error" } as const;
-  if (csvOnly) return { label: "Прочитан", color: "success" } as const;
   if (position.state === "pending") return { label: "Ожидает отправки", color: "warning" } as const;
   if (position.csvAmount === null) return { label: "Нет остатка CSV", color: "default" } as const;
   if (position.uncertain) return { label: "Ожидает сверки", color: "warning" } as const;
@@ -32,7 +31,6 @@ export function ProductsPage() {
     queryFn: ({ signal }) => getJson<ProductsResponse>(`/products?${filters}`, signal),
     refetchInterval: UPDATE_INTERVAL_MS,
   });
-  const csvOnly = query.data?.mode === "csv";
   const file = query.data?.file;
   const unavailableFile = file?.state === "ready" ? null : file;
 
@@ -47,7 +45,7 @@ export function ProductsPage() {
             onChange={(event) => update({ state: event.target.value }, true)} sx={{ width: { sm: 200 } }}>
             <MenuItem value="">Все состояния</MenuItem>
             <MenuItem value="ready">Без ошибок</MenuItem>
-            {(!csvOnly || state === "pending") && <MenuItem value="pending">Ожидает отправки</MenuItem>}
+            <MenuItem value="pending">Ожидает отправки</MenuItem>
             <MenuItem value="error">С ошибкой</MenuItem>
           </TextField>
         </Stack>
@@ -58,26 +56,24 @@ export function ProductsPage() {
         </Alert>}
         {query.data && (query.data.items.length ? (
           <TableContainer>
-            <Table size="small" aria-label="Остатки товаров" sx={{ minWidth: csvOnly ? 0 : 690 }}>
+            <Table size="small" aria-label="Остатки товаров" sx={{ minWidth: 690 }}>
               <TableHead><TableRow>
-                <TableCell>Баркод</TableCell>{!csvOnly && <TableCell>chrtId</TableCell>}<TableCell align="right">Остаток CSV</TableCell>
-                {!csvOnly && <><TableCell align="right">Принято WB</TableCell><TableCell>Время приёма</TableCell></>}
+                <TableCell>Баркод</TableCell><TableCell>chrtId</TableCell><TableCell align="right">Остаток CSV</TableCell>
+                <TableCell align="right">Принято WB</TableCell><TableCell>Время приёма</TableCell>
                 <TableCell>Состояние</TableCell>
               </TableRow></TableHead>
               <TableBody>
                 {query.data.items.map((position) => (
                   <TableRow key={position.barcode} hover>
                     <TableCell component="th" scope="row" sx={{ fontFamily: "monospace" }}>{position.barcode}</TableCell>
-                    {!csvOnly && <TableCell sx={{ fontFamily: "monospace" }}>{position.chrtId ?? "—"}</TableCell>}
+                    <TableCell sx={{ fontFamily: "monospace" }}>{position.chrtId ?? "—"}</TableCell>
                     <TableCell align="right">{formatNumber(position.csvAmount)}</TableCell>
-                    {!csvOnly && <>
-                      <TableCell align="right">{formatNumber(position.verifiedAmount)}</TableCell>
-                      <TableCell sx={{ whiteSpace: "nowrap" }}>{formatDate(position.verifiedAt)}</TableCell>
-                    </>}
+                    <TableCell align="right">{formatNumber(position.verifiedAmount)}</TableCell>
+                    <TableCell sx={{ whiteSpace: "nowrap" }}>{formatDate(position.verifiedAt)}</TableCell>
                     <TableCell>
-                      <Chip size="small" variant="outlined" {...badge(position, csvOnly)} />
+                      <Chip size="small" variant="outlined" {...badge(position)} />
                       <Typography variant="body2" color="text.secondary">
-                        {issueLabel(position.issueCode) || (!csvOnly && position.verifiedAmount === null && position.csvAmount !== null ? "WB ещё не подтвердил остаток" : "")}
+                        {issueLabel(position.issueCode) || (position.verifiedAmount === null && position.csvAmount !== null ? "WB ещё не подтвердил остаток" : "")}
                         {position.requestId && <> · <Link component={RouterLink} to={`/requests?request=${position.requestId}`}>Запрос</Link></>}
                       </Typography>
                     </TableCell>

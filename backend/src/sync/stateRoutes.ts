@@ -4,14 +4,11 @@ import { readPagination } from "../pagination.ts";
 import type { CompletedRun } from "./runOnce.ts";
 import { ACTIVE_RUN_TIMEOUT_MS, initializeSyncSchema } from "./store.ts";
 
-export function createStateRoutes(database: DatabaseSync, configuredScope?: string, configurationError?: string) {
+export function createStateRoutes(database: DatabaseSync, scope: string) {
   initializeSyncSchema(database);
   const router = Router();
-  const recentScope = database.prepare("SELECT scope FROM sync_runs ORDER BY finished_at DESC LIMIT 1");
   const active = database.prepare(`
-    SELECT id, scope, started_at AS startedAt FROM active_sync_runs
-    WHERE heartbeat_at >= ? AND (? IS NULL OR scope = ?)
-    ORDER BY heartbeat_at DESC LIMIT 1
+    SELECT id, started_at AS startedAt FROM active_sync_runs WHERE scope = ? AND heartbeat_at >= ?
   `);
   const lastRun = database.prepare("SELECT summary FROM sync_runs WHERE scope = ? ORDER BY finished_at DESC LIMIT 1");
   const lastSuccess = database.prepare(`
@@ -39,14 +36,7 @@ export function createStateRoutes(database: DatabaseSync, configuredScope?: stri
     ${productFilter} ORDER BY p.barcode LIMIT ? OFFSET ?
   `);
 
-  function currentScope() {
-    const configured = configuredScope ?? null;
-    const current = active.get(Date.now() - ACTIVE_RUN_TIMEOUT_MS, configured, configured);
-    const candidate = configured ?? current?.scope ?? recentScope.get()?.scope;
-    return { scope: typeof candidate === "string" ? candidate : null, current };
-  }
-
-  function readRun(scope: string | null): CompletedRun | null {
+  function readRun(): CompletedRun | null {
     const value = lastRun.get(scope)?.summary;
     return typeof value === "string" ? JSON.parse(value) as CompletedRun : null;
   }
@@ -57,21 +47,19 @@ export function createStateRoutes(database: DatabaseSync, configuredScope?: stri
   });
 
   router.get("/status", (_request, response) => {
-    const { scope, current } = currentScope();
-    const result = readRun(scope);
+    const current = active.get(scope, Date.now() - ACTIVE_RUN_TIMEOUT_MS);
+    const result = readRun();
     let completed = null;
     if (result) {
       const { issues, pending, ...summary } = result;
       completed = { ...summary, issueCount: issues?.length ?? 0, pendingCount: pending?.length ?? 0 };
     }
     response.json({
-      mode: "wb",
       activeRun: current ? { id: current.id, startedAt: current.startedAt } : null,
       lastRun: completed,
       lastSuccessAt: lastSuccess.get(scope)?.at ?? null,
       lastAcceptedAt: lastUpdate.get(scope)?.at ?? null,
       retryEvents: recoveries.all(scope).reverse(),
-      configurationError: configurationError ?? null,
     });
   });
 
@@ -109,8 +97,7 @@ export function createStateRoutes(database: DatabaseSync, configuredScope?: stri
       return;
     }
 
-    const { scope } = currentScope();
-    const file = readRun(scope)?.file ?? null;
+    const file = readRun()?.file ?? null;
     const sourceUnavailable = file !== null && file.state !== "ready";
     const search = typeof barcode === "string" ? barcode.trim() : "";
     const selected = state ?? null;
@@ -121,7 +108,6 @@ export function createStateRoutes(database: DatabaseSync, configuredScope?: stri
       issueCode: sourceUnavailable && row.state === "ready" ? "source-unavailable" : row.issueCode,
     }));
     response.json({
-      mode: "wb",
       file,
       items,
       total: countProducts.get(scope, search, selected, selected)?.total ?? 0,

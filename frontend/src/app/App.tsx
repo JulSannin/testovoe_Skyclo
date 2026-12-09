@@ -51,22 +51,21 @@ function RetryNotifications({ events }: { events: RetryEvent[] }) {
 }
 
 export function App() {
-  const { data, isPending } = useSyncStatus();
-  const csvOnly = data?.mode === "csv";
+  const { data } = useSyncStatus();
 
   return (
     <Box sx={{ minHeight: "100vh", display: "grid", gridTemplateColumns: { xs: "1fr", md: "228px minmax(0, 1fr)" } }}>
       <Box component="aside" sx={{ bgcolor: "#18182a", color: "#f7f5ff", px: { xs: 2, md: 2.5 }, py: { xs: 2, md: 3 } }}>
         <Stack direction="row" spacing={1.5} alignItems="center" sx={{ mb: { xs: 2, md: 4 } }}>
           <Box aria-hidden="true" sx={{ width: 42, height: 42, display: "grid", placeItems: "center", borderRadius: 2,
-            bgcolor: "#7b39d4", fontWeight: 800, letterSpacing: "-.04em" }}>{csvOnly ? "CSV" : "WB"}</Box>
+            bgcolor: "#7b39d4", fontWeight: 800, letterSpacing: "-.04em" }}>WB</Box>
           <Box>
-            <Typography fontWeight={750} lineHeight={1.35}>{csvOnly ? "Остатки товаров" : "Остатки WB"}</Typography>
-            {!csvOnly && <Typography variant="body2" sx={{ color: "#b9b6ce" }}>Склад FBS</Typography>}
+            <Typography fontWeight={750} lineHeight={1.35}>Остатки WB</Typography>
+            <Typography variant="body2" sx={{ color: "#b9b6ce" }}>Склад FBS</Typography>
           </Box>
         </Stack>
         <Stack component="nav" aria-label="Основная навигация" direction={{ xs: "row", md: "column" }} spacing={0.75}>
-          {pages.filter(({ path }) => path !== "/requests" || data?.mode === "wb").map(({ path, title }) => (
+          {pages.map(({ path, title }) => (
             <Link key={path} component={NavLink} to={path} end={path === "/"} underline="none" color="inherit" sx={{
               display: "block", px: 1.5, py: 1.1, borderRadius: 1.5, color: "#cecae0", fontWeight: 600,
               "&:hover": { bgcolor: "#292640", color: "white" },
@@ -80,13 +79,12 @@ export function App() {
           <Routes>
             <Route path="/" element={<OverviewPage />} />
             <Route path="/products" element={<ProductsPage />} />
-            <Route path="/requests" element={isPending ? <LinearProgress aria-label="Загрузка раздела" /> :
-              csvOnly ? <Navigate to="/" replace /> : <JournalPage />} />
+            <Route path="/requests" element={<JournalPage />} />
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
         </Suspense>
       </Box>
-      {data?.mode === "wb" && <RetryNotifications events={data.retryEvents} />}
+      {data && <RetryNotifications events={data.retryEvents} />}
     </Box>
   );
 }

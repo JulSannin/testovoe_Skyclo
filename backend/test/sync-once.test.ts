@@ -10,8 +10,6 @@ import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
 import { promisify } from "node:util";
-import express from "express";
-import { createStateRoutes } from "../src/sync/stateRoutes.ts";
 
 const execute = promisify(execFile);
 const cardsPath = "/content/v2/get/cards/list";
@@ -92,80 +90,23 @@ async function setup(test: TestContext, handle: (
   return { run, runNode, csvPath, databasePath, writeCsv };
 }
 
-test("the server starts in CSV mode without a warehouse and follows file rewrites", { timeout: 12_000 }, async (test) => {
-  const { runNode, csvPath, databasePath, writeCsv } = await setup(test, () => {
-    assert.fail("CSV mode must not contact Wildberries");
+test("the server requires a valid warehouse before opening the database or starting synchronization", async (test) => {
+  const { runNode, databasePath, writeCsv } = await setup(test, () => assert.fail("Unexpected WB request"));
+  await writeCsv(["001;0"]);
+
+  await assert.rejects(runNode(["backend/src/main.ts", "--schedule"], { WB_WAREHOUSE_ID: "" }), {
+    code: 1, stderr: /Укажите WB_WAREHOUSE_ID/,
   });
-  await writeCsv(["001;0", "002;7", "003;н/д"]);
-  const original = await readFile(csvPath, "utf8");
-
-  const probe = createServer().listen(0, "127.0.0.1");
-  await once(probe, "listening");
-  const address = probe.address();
-  assert(address && typeof address !== "string");
-  await new Promise<void>((resolve, reject) => probe.close((error) => error ? reject(error) : resolve()));
-
-  const server = runNode(["backend/src/main.ts", "--schedule"], { PORT: String(address.port), WB_WAREHOUSE_ID: "" });
-  test.after(async () => {
-    server.child.kill();
-    await server.catch(() => {});
+  await assert.rejects(runNode(["backend/src/main.ts"], { WB_WAREHOUSE_ID: "0" }), {
+    code: 1, stderr: /WB_WAREHOUSE_ID должен быть положительным целым числом/,
   });
-  assert(server.child.stdout);
-  await Promise.race([
-    once(server.child.stdout, "data", { signal: AbortSignal.timeout(5_000) }),
-    server.then(() => assert.fail("CSV server exited before listening")),
-  ]);
-
-  const api = `http://127.0.0.1:${address.port}/api`;
-  async function get(path: string) {
-    const response = await fetch(`${api}${path}`);
-    assert.equal(response.status, 200);
-    return response.json();
-  }
-
-  assert.deepEqual(await get("/status"), {
-    mode: "csv", fileName: "stocks.csv", file: { state: "ready" }, rowsRead: 3, productCount: 2, issueCount: 1,
-  });
-  const firstPage = await get("/products?state=ready&pageSize=1");
-  assert.equal(firstPage.total, 2);
-  assert.equal(firstPage.items[0].barcode, "001");
-  assert.equal(firstPage.items[0].csvAmount, 0);
-  const invalid = await get("/products?barcode=003&state=error");
-  assert.equal(invalid.items[0].csvAmount, null);
-  assert.equal(invalid.items[0].issueCode, "invalid-amount");
-  const issues = await get("/csv/issues");
-  assert.equal(issues.items[0].line, 4);
-  assert.equal((await fetch(`${api}/requests`)).status, 404);
-  assert.equal(await readFile(csvPath, "utf8"), original);
   await assert.rejects(readFile(databasePath), { code: "ENOENT" });
-
-  await writeCsv(["001;9"], "товар;количество");
-  const invalidFile = await get("/products?barcode=001");
-  assert.deepEqual(invalidFile.file, { state: "error", reason: "header", line: 1 });
-  assert.equal(invalidFile.total, 0);
-
-  const recent = new Date(Date.now() + 10_000);
-  await utimes(csvPath, recent, recent);
-  assert.deepEqual((await get("/products?barcode=001")).file, { state: "changing" });
-
-  await writeCsv(["001;9"]);
-  const changed = await get("/products");
-  assert.deepEqual(changed.file, { state: "ready" });
-  assert.equal(changed.total, 1);
-  assert.equal(changed.items[0].csvAmount, 9);
-  assert.equal((await get("/status")).issueCount, 0);
-
-  await writeCsv([]);
-  assert.deepEqual((await get("/status")).file, { state: "empty", reason: "header-only" });
-  const empty = await get("/products");
-  assert.deepEqual(empty.file, { state: "empty", reason: "header-only" });
-  assert.equal(empty.total, 0);
 });
 
 test("the products API retains verified stock through unreadable CSV and catalogue failure", { timeout: 15_000 }, async (test) => {
   let catalogue: "mapped" | "failure" | "unmapped" = "mapped";
   const writes: number[] = [];
-  const { run, csvPath, databasePath, writeCsv } = await setup(test, (request, response, body) => {
+  const { run, runNode, csvPath, writeCsv } = await setup(test, (request, response, body) => {
     if (request.url === cardsPath) {
       if (catalogue === "failure") {
         response.writeHead(401).end();
@@ -184,14 +125,19 @@ test("the products API retains verified stock through unreadable CSV and catalog
 
   await writeCsv(["0007;5"]);
   await run();
-  const database = new DatabaseSync(databasePath);
-  const app = express();
-  app.use("/api", createStateRoutes(database));
-  const server = app.listen(0, "127.0.0.1");
+  const probe = createServer().listen(0, "127.0.0.1");
+  await once(probe, "listening");
+  const address = probe.address();
+  assert(address && typeof address !== "string");
+  await new Promise<void>((resolve, reject) => probe.close((error) => error ? reject(error) : resolve()));
+
+  const server = runNode(["backend/src/main.ts"], { PORT: String(address.port) });
   try {
-    await once(server, "listening");
-    const address = server.address();
-    assert(address && typeof address !== "string");
+    assert(server.child.stdout);
+    await Promise.race([
+      once(server.child.stdout, "data", { signal: AbortSignal.timeout(10_000) }),
+      server.then(() => assert.fail("The server exited before listening")),
+    ]);
     async function readProduct() {
       const response = await fetch(`http://127.0.0.1:${address.port}/api/products?barcode=0007`);
       assert.equal(response.status, 200);
@@ -238,8 +184,8 @@ test("the products API retains verified stock through unreadable CSV and catalog
     assert.equal(unmapped.position.issueCode, "unmapped-barcode");
     assert.deepEqual(writes, [5]);
   } finally {
-    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
-    database.close();
+    server.child.kill();
+    await server.catch(() => {});
   }
 });
 
